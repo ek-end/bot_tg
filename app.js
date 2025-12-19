@@ -1,22 +1,31 @@
 /* =====================================
    RedExpress — Telegram Mini App
-   app.js
+   app.js (без выбора авто)
 ===================================== */
 
-/* ---------- Telegram ---------- */
-const tg = window.Telegram.WebApp;
-tg.ready();
-tg.expand();
+const tg = window.Telegram?.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
 
-/* ---------- DOM ---------- */
 const fromInput   = document.getElementById("from");
 const toInput     = document.getElementById("to");
 const weightInput = document.getElementById("weight");
-const carSelect   = document.getElementById("car");
 const calcBtn     = document.getElementById("calc");
 const resultBox   = document.getElementById("result");
 
-/* ---------- Prices (фиксированные) ---------- */
+function setResult(html) {
+  resultBox.innerHTML = html;
+}
+
+function setError(msg) {
+  setResult(`⚠️ ${msg}`);
+}
+
+function setLoading(isLoading, text = "Рассчитать") {
+  calcBtn.disabled = isLoading;
+  calcBtn.textContent = isLoading ? "Считаю…" : text;
+}
+
+/* ---------- Фиксированные цены ---------- */
 const PRICES = {
   1: [
     { kg: 500,  price: 1500 },
@@ -47,14 +56,16 @@ function getPriceByZone(zone, weightKg) {
 /* ---------- Map + Zones ---------- */
 let map;
 let zonePolygons = [];
+let zonesLoaded = false;
 
-/* Загрузка зон из zones.geojson */
 async function loadZones() {
-  const res = await fetch("zones.geojson");
+  // Важно: файл должен быть доступен по https://.../zones.geojson
+  const res = await fetch("zones.geojson", { cache: "no-store" });
+  if (!res.ok) throw new Error(`zones.geojson не найден (HTTP ${res.status})`);
   const geojson = await res.json();
 
   geojson.features.forEach(feature => {
-    if (feature.geometry.type !== "Polygon") return;
+    if (feature?.geometry?.type !== "Polygon") return;
 
     // GeoJSON [lon,lat] -> Yandex [lat,lon]
     const rings = feature.geometry.coordinates.map(ring =>
@@ -64,19 +75,16 @@ async function loadZones() {
     const polygon = new ymaps.Polygon(
       rings,
       { zone: Number(feature.properties.zone) },
-      {
-        fillOpacity: 0.08,
-        strokeWidth: 2,
-        strokeColor: "#ff0000"
-      }
+      { fillOpacity: 0.08, strokeWidth: 2, strokeColor: "#ff0000" }
     );
 
     map.geoObjects.add(polygon);
     zonePolygons.push(polygon);
   });
+
+  zonesLoaded = zonePolygons.length > 0;
 }
 
-/* Определение зоны */
 function detectZone(pointLatLon) {
   for (const poly of zonePolygons) {
     if (poly.geometry.contains(pointLatLon)) {
@@ -86,14 +94,30 @@ function detectZone(pointLatLon) {
   return null;
 }
 
-/* ---------- Geocoding ---------- */
 async function geocodeAddress(address) {
   const res = await ymaps.geocode(address, { results: 1 });
   const obj = res.geoObjects.get(0);
   return obj ? obj.geometry.getCoordinates() : null;
 }
 
-/* ---------- Init Map ---------- */
+/* ---------- Отлов ошибок, чтобы не “молчало” ---------- */
+window.addEventListener("error", (e) => {
+  setError(`Ошибка JS: ${e.message}`);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  setError(`Ошибка: ${e.reason?.message || e.reason}`);
+});
+
+/* ---------- Init ---------- */
+function initUI() {
+  // Suggest
+  new ymaps.SuggestView("from", { results: 8 });
+  new ymaps.SuggestView("to",   { results: 8 });
+
+  calcBtn.disabled = false;
+  calcBtn.textContent = "Рассчитать";
+}
+
 ymaps.ready(async () => {
   map = new ymaps.Map("map", {
     center: [55.75, 37.61],
@@ -101,70 +125,61 @@ ymaps.ready(async () => {
     controls: []
   });
 
-  // Подсказки адресов (autocomplete)
-  new ymaps.SuggestView("from", { results: 8 });
-  new ymaps.SuggestView("to",   { results: 8 });
+  try {
+    await loadZones();
+    if (!zonesLoaded) {
+      setError("Зоны не загрузились (в geojson нет полигонов).");
+    }
+  } catch (err) {
+    setError(err.message);
+  }
 
-  await loadZones();
+  initUI();
 });
 
 /* ---------- Calculate ---------- */
 calcBtn.addEventListener("click", async () => {
-  const from   = fromInput.value.trim();
-  const to     = toInput.value.trim();
+  const from = fromInput.value.trim();
+  const to = toInput.value.trim();
   const weight = Number(weightInput.value);
-  const car    = carSelect.value;
 
-  if (!from || !to || !weight) {
-    alert("Заполните все поля");
-    return;
+  if (!from || !to) return setError("Укажи адреса: Откуда и Куда.");
+  if (!Number.isFinite(weight) || weight <= 0) return setError("Укажи вес (кг).");
+
+  setLoading(true);
+
+  try {
+    const toCoords = await geocodeAddress(to);
+    if (!toCoords) throw new Error("Адрес доставки не найден.");
+
+    map.setCenter(toCoords, 11, { duration: 250 });
+
+    if (!zonesLoaded) throw new Error("Зоны не загружены. Проверь zones.geojson рядом с index.html.");
+
+    const zone = detectZone(toCoords);
+    if (!zone) throw new Error("Адрес вне зон (за пределом МКАД) — по запросу.");
+
+    const price = getPriceByZone(zone, weight);
+    if (!price) throw new Error("Свыше 2000 кг — по запросу.");
+
+    setResult(
+      `📍 <b>Зона:</b> ${zone}<br>` +
+      `⚖ <b>Вес:</b> ${weight} кг<br>` +
+      `💰 <b>Цена:</b> <b>${price} ₽</b>`
+    );
+
+    if (tg) {
+      tg.MainButton.setText(`Отправить заявку • ${price} ₽`);
+      tg.MainButton.show();
+      tg.MainButton.onClick(() => {
+        tg.sendData(JSON.stringify({
+          from, to, zone, weightKg: weight, price, ts: Date.now()
+        }));
+      });
+    }
+  } catch (err) {
+    setError(err.message);
+  } finally {
+    setLoading(false);
   }
-
-  // Геокодим адрес доставки
-  const toCoords = await geocodeAddress(to);
-  if (!toCoords) {
-    alert("Адрес не найден");
-    return;
-  }
-
-  // Центрируем карту
-  map.setCenter(toCoords, 11, { duration: 300 });
-
-  // Определяем зону
-  const zone = detectZone(toCoords);
-  if (!zone) {
-    alert("🚫 За пределами зон — по запросу");
-    return;
-  }
-
-  // Цена
-  const price = getPriceByZone(zone, weight);
-  if (!price) {
-    alert("⚠ Вес более 2000 кг — по запросу");
-    return;
-  }
-
-  // Результат
-  resultBox.innerHTML = `
-    📍 <b>Зона:</b> ${zone}<br>
-    ⚖ <b>Вес:</b> ${weight} кг<br>
-    🚚 <b>Авто:</b> ${car}<br>
-    💰 <b>Цена:</b> <b>${price} ₽</b>
-  `;
-
-  // Telegram MainButton
-  tg.MainButton
-    .setText(`Отправить заявку • ${price} ₽`)
-    .show()
-    .onClick(() => {
-      tg.sendData(JSON.stringify({
-        from,
-        to,
-        zone,
-        weightKg: weight,
-        car,
-        price,
-        ts: Date.now()
-      }));
-    });
 });
