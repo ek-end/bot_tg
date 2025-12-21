@@ -1,17 +1,30 @@
 /* =====================================
    RedExpress — Telegram Mini App
-   app.js (без выбора авто)
+   app.js (финальный)
 ===================================== */
 
+/* ---------- Telegram ---------- */
 const tg = window.Telegram?.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
+if (tg) {
+  tg.ready();
+  tg.expand();
+}
 
+/* ---------- FIXED FROM ---------- */
+const FIXED_FROM_ADDRESS = "г. Котельники, Дзержинское шоссе, 1";
+
+/* ---------- DOM ---------- */
 const fromInput   = document.getElementById("from");
 const toInput     = document.getElementById("to");
 const weightInput = document.getElementById("weight");
 const calcBtn     = document.getElementById("calc");
 const resultBox   = document.getElementById("result");
 
+/* ---------- Init fixed from ---------- */
+fromInput.value = FIXED_FROM_ADDRESS;
+fromInput.setAttribute("readonly", "readonly");
+
+/* ---------- UI helpers ---------- */
 function setResult(html) {
   resultBox.innerHTML = html;
 }
@@ -25,7 +38,7 @@ function setLoading(isLoading, text = "Рассчитать") {
   calcBtn.textContent = isLoading ? "Считаю…" : text;
 }
 
-/* ---------- Фиксированные цены ---------- */
+/* ---------- Fixed prices ---------- */
 const PRICES = {
   1: [
     { kg: 500,  price: 1500 },
@@ -53,14 +66,16 @@ function getPriceByZone(zone, weightKg) {
   return tier ? tier.price : null;
 }
 
-/* ---------- Map + Zones ---------- */
+/* ---------- Map & Zones ---------- */
 let map;
 let zonePolygons = [];
 let zonesLoaded = false;
 
 async function loadZones() {
   const res = await fetch("/zones.geojson", { cache: "no-store" });
-  if (!res.ok) throw new Error(`zones.geojson не найден (HTTP ${res.status})`);
+  if (!res.ok) {
+    throw new Error(`zones.geojson не найден (HTTP ${res.status})`);
+  }
 
   const geojson = await res.json();
 
@@ -68,21 +83,21 @@ async function loadZones() {
     const zone = Number(feature.properties?.zone);
     if (!zone) return;
 
-    const geometry = feature.geometry;
-    if (!geometry) return;
+    const g = feature.geometry;
+    if (!g) return;
 
-    // Поддержка Polygon и MultiPolygon
+    // Polygon + MultiPolygon
     const polygons =
-      geometry.type === "Polygon"
-        ? [geometry.coordinates]
-        : geometry.type === "MultiPolygon"
-        ? geometry.coordinates
+      g.type === "Polygon"
+        ? [g.coordinates]
+        : g.type === "MultiPolygon"
+        ? g.coordinates
         : [];
 
-    polygons.forEach(polygonCoords => {
-      // polygonCoords = [ [ [lon,lat], ... ] ] (rings)
-      const rings = polygonCoords.map(ring =>
-        ring.map(coord => [coord[1], coord[0]]) // lon/lat -> lat/lon
+    polygons.forEach(polyCoords => {
+      // GeoJSON: [lon,lat] -> Yandex: [lat,lon]
+      const rings = polyCoords.map(ring =>
+        ring.map(p => [p[1], p[0]])
       );
 
       const polygon = new ymaps.Polygon(
@@ -103,6 +118,8 @@ async function loadZones() {
   if (!zonePolygons.length) {
     throw new Error("Зоны не загрузились (в geojson нет полигонов).");
   }
+
+  zonesLoaded = true;
 }
 
 function detectZone(pointLatLon) {
@@ -114,13 +131,14 @@ function detectZone(pointLatLon) {
   return null;
 }
 
+/* ---------- Geocoding ---------- */
 async function geocodeAddress(address) {
   const res = await ymaps.geocode(address, { results: 1 });
   const obj = res.geoObjects.get(0);
   return obj ? obj.geometry.getCoordinates() : null;
 }
 
-/* ---------- Отлов ошибок, чтобы не “молчало” ---------- */
+/* ---------- Error handlers ---------- */
 window.addEventListener("error", (e) => {
   setError(`Ошибка JS: ${e.message}`);
 });
@@ -130,9 +148,8 @@ window.addEventListener("unhandledrejection", (e) => {
 
 /* ---------- Init ---------- */
 function initUI() {
-  // Suggest
-  new ymaps.SuggestView("from", { results: 8 });
-  new ymaps.SuggestView("to",   { results: 8 });
+  // Suggest только для "Куда"
+  new ymaps.SuggestView("to", { results: 8 });
 
   calcBtn.disabled = false;
   calcBtn.textContent = "Рассчитать";
@@ -147,9 +164,6 @@ ymaps.ready(async () => {
 
   try {
     await loadZones();
-    if (!zonesLoaded) {
-      setError("Зоны не загрузились (в geojson нет полигонов).");
-    }
   } catch (err) {
     setError(err.message);
   }
@@ -159,28 +173,36 @@ ymaps.ready(async () => {
 
 /* ---------- Calculate ---------- */
 calcBtn.addEventListener("click", async () => {
-  const from = fromInput.value.trim();
+  const from = FIXED_FROM_ADDRESS;
   const to = toInput.value.trim();
   const weight = Number(weightInput.value);
 
-  if (!from || !to) return setError("Укажи адреса: Откуда и Куда.");
-  if (!Number.isFinite(weight) || weight <= 0) return setError("Укажи вес (кг).");
+  if (!to) return setError("Укажи адрес доставки (Куда).");
+  if (!Number.isFinite(weight) || weight <= 0) {
+    return setError("Укажи корректный вес (кг).");
+  }
 
   setLoading(true);
 
   try {
+    if (!zonesLoaded) {
+      throw new Error("Зоны ещё не загрузились. Попробуй позже.");
+    }
+
     const toCoords = await geocodeAddress(to);
     if (!toCoords) throw new Error("Адрес доставки не найден.");
 
     map.setCenter(toCoords, 11, { duration: 250 });
 
-    if (!zonesLoaded) throw new Error("Зоны не загружены. Проверь zones.geojson рядом с index.html.");
-
     const zone = detectZone(toCoords);
-    if (!zone) throw new Error("Адрес вне зон (за пределом МКАД) — по запросу.");
+    if (!zone) {
+      throw new Error("Адрес вне зон доставки — по запросу.");
+    }
 
     const price = getPriceByZone(zone, weight);
-    if (!price) throw new Error("Свыше 2000 кг — по запросу.");
+    if (!price) {
+      throw new Error("Свыше 2000 кг — по запросу.");
+    }
 
     setResult(
       `📍 <b>Зона:</b> ${zone}<br>` +
@@ -193,7 +215,12 @@ calcBtn.addEventListener("click", async () => {
       tg.MainButton.show();
       tg.MainButton.onClick(() => {
         tg.sendData(JSON.stringify({
-          from, to, zone, weightKg: weight, price, ts: Date.now()
+          from,
+          to,
+          zone,
+          weightKg: weight,
+          price,
+          ts: Date.now()
         }));
       });
     }
@@ -203,4 +230,3 @@ calcBtn.addEventListener("click", async () => {
     setLoading(false);
   }
 });
-
