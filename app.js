@@ -162,12 +162,11 @@ window.addEventListener("unhandledrejection", (e) => {
 
 /* ---------- Init ---------- */
 function initUI() {
-  // Suggest только для "Куда"
-  new ymaps.SuggestView("to", { results: 8 });
-
+  // Suggest отключён, потому что недоступен в текущей сборке API
   calcBtn.disabled = false;
   calcBtn.textContent = "Рассчитать";
 }
+
 
 ymaps.ready(async () => {
   map = new ymaps.Map("map", {
@@ -244,4 +243,5 @@ calcBtn.addEventListener("click", async () => {
     setLoading(false);
   }
 });
+
 
