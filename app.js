@@ -59,30 +59,50 @@ let zonePolygons = [];
 let zonesLoaded = false;
 
 async function loadZones() {
-  // Важно: файл должен быть доступен по https://.../zones.geojson
-  const res = await fetch("zones.geojson", { cache: "no-store" });
+  const res = await fetch("/zones.geojson", { cache: "no-store" });
   if (!res.ok) throw new Error(`zones.geojson не найден (HTTP ${res.status})`);
+
   const geojson = await res.json();
 
   geojson.features.forEach(feature => {
-    if (feature?.geometry?.type !== "Polygon") return;
+    const zone = Number(feature.properties?.zone);
+    if (!zone) return;
 
-    // GeoJSON [lon,lat] -> Yandex [lat,lon]
-    const rings = feature.geometry.coordinates.map(ring =>
-      ring.map(p => [p[1], p[0]])
-    );
+    const geometry = feature.geometry;
+    if (!geometry) return;
 
-    const polygon = new ymaps.Polygon(
-      rings,
-      { zone: Number(feature.properties.zone) },
-      { fillOpacity: 0.08, strokeWidth: 2, strokeColor: "#ff0000" }
-    );
+    // Поддержка Polygon и MultiPolygon
+    const polygons =
+      geometry.type === "Polygon"
+        ? [geometry.coordinates]
+        : geometry.type === "MultiPolygon"
+        ? geometry.coordinates
+        : [];
 
-    map.geoObjects.add(polygon);
-    zonePolygons.push(polygon);
+    polygons.forEach(polygonCoords => {
+      // polygonCoords = [ [ [lon,lat], ... ] ] (rings)
+      const rings = polygonCoords.map(ring =>
+        ring.map(coord => [coord[1], coord[0]]) // lon/lat -> lat/lon
+      );
+
+      const polygon = new ymaps.Polygon(
+        rings,
+        { zone },
+        {
+          fillOpacity: 0.12,
+          strokeWidth: 2,
+          strokeColor: "#ff0000"
+        }
+      );
+
+      map.geoObjects.add(polygon);
+      zonePolygons.push(polygon);
+    });
   });
 
-  zonesLoaded = zonePolygons.length > 0;
+  if (!zonePolygons.length) {
+    throw new Error("Зоны не загрузились (в geojson нет полигонов).");
+  }
 }
 
 function detectZone(pointLatLon) {
@@ -183,3 +203,4 @@ calcBtn.addEventListener("click", async () => {
     setLoading(false);
   }
 });
+
