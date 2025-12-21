@@ -3,6 +3,20 @@
    app.js (финальный)
 ===================================== */
 
+<script>
+  window.addEventListener("load", () => {
+    if (typeof ymaps === "undefined") {
+      const el = document.getElementById("result");
+      if (el) el.innerHTML = "⚠️ Карта не загрузилась. Проверь API-ключ Яндекс.Карт и ограничения домена.";
+      const btn = document.getElementById("calc");
+      if (btn) { btn.disabled = true; btn.textContent = "Карта недоступна"; }
+    }
+  });
+</script>
+
+<script src="app.js" defer></script>
+
+
 /* ---------- Telegram ---------- */
 const tg = window.Telegram?.WebApp;
 if (tg) {
@@ -230,3 +244,4 @@ calcBtn.addEventListener("click", async () => {
     setLoading(false);
   }
 });
+
